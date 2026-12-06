@@ -1,6 +1,7 @@
 # STYX-VEIN
 
 [![Tests](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml/badge.svg)](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/raxwqx/STYX-VEIN?style=flat-square&color=2ea043)](https://github.com/raxwqx/STYX-VEIN/releases)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?style=flat-square&logo=python&logoColor=white)](#requirements)
 [![License](https://img.shields.io/github/license/raxwqx/STYX-VEIN?style=flat-square&color=blue)](LICENSE)
 [![Runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-2ea043?style=flat-square)](#requirements)
