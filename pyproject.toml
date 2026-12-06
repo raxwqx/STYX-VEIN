@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "styx-vein"
+version = "0.1.0"
+description = "Authorized SQL injection detection with a fast terminal interface"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "raxwqx" }]
+keywords = ["security", "sql-injection", "scanner", "terminal", "authorized-testing"]
+dependencies = []
+
+[project.scripts]
+styx-vein = "styx_vein.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["styx_vein*"]

@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Run STYX-VEIN directly from a checkout."""
+
+from styx_vein.cli import main
+
+raise SystemExit(main())
