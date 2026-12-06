@@ -74,6 +74,7 @@ def write_json(result: ScanResult, path: str | Path) -> Path:
 def write_csv(result: ScanResult, path: str | Path) -> Path:
     path = _prepare(path)
     columns = (
+        "target",
         "parameter",
         "location",
         "technique",
@@ -111,34 +112,38 @@ def write_markdown(result: ScanResult, path: str | Path) -> Path:
         f"| Findings | {len(result.findings)} |",
         f"| Tool | {result.tool} {result.version} |",
         "",
-        "## Findings",
-        "",
     ]
 
+    targets = result.targets or [result.target]
+    if len(targets) > 1:
+        lines.extend(["## Targets", ""])
+        lines.extend(f"{index}. `{_cell(target)}`" for index, target in enumerate(targets, 1))
+        lines.append("")
+
+    lines.extend(["## Findings", ""])
+    show_target = len(targets) > 1
+
     if result.findings:
-        lines.extend(
-            [
-                "| Parameter | Location | Technique | Confidence | DBMS | Payload | Evidence |",
-                "|:--|:--|:--|:--|:--|:--|:--|",
-            ]
+        header = ["Target"] if show_target else []
+        header.extend(
+            ["Parameter", "Location", "Technique", "Confidence", "DBMS", "Payload", "Evidence"]
         )
+        lines.append("| " + " | ".join(header) + " |")
+        lines.append("|" + ":--|" * len(header))
         for finding in result.findings:
-            lines.append(
-                "| "
-                + " | ".join(
-                    _cell(value)
-                    for value in (
-                        finding.parameter,
-                        finding.location,
-                        finding.technique,
-                        finding.confidence,
-                        finding.dbms or "-",
-                        finding.payload,
-                        finding.evidence,
-                    )
-                )
-                + " |"
+            values = [finding.target or result.target] if show_target else []
+            values.extend(
+                [
+                    finding.parameter,
+                    finding.location,
+                    finding.technique,
+                    finding.confidence,
+                    finding.dbms or "-",
+                    finding.payload,
+                    finding.evidence,
+                ]
             )
+            lines.append("| " + " | ".join(_cell(value) for value in values) + " |")
     else:
         lines.append(
             "No injection signals were detected with the selected techniques. "
@@ -202,6 +207,7 @@ def write_sarif(result: ScanResult, path: str | Path) -> Path:
         level = {"HIGH": "error", "MEDIUM": "warning"}.get(
             finding.confidence.upper(), "note"
         )
+        finding_target = finding.target or result.target
         results.append(
             {
                 "ruleId": rule["id"],
@@ -209,14 +215,14 @@ def write_sarif(result: ScanResult, path: str | Path) -> Path:
                 "message": {
                     "text": (
                         f"{finding.technique} SQL injection signal in "
-                        f"{finding.parameter} ({finding.location}): "
-                        f"{finding.evidence}"
+                        f"{finding.parameter} ({finding.location}) at "
+                        f"{finding_target}: {finding.evidence}"
                     )
                 },
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": result.target},
+                            "artifactLocation": {"uri": finding_target},
                             "region": {"startLine": 1},
                         },
                         "logicalLocations": [
@@ -228,6 +234,7 @@ def write_sarif(result: ScanResult, path: str | Path) -> Path:
                     }
                 ],
                 "properties": {
+                    "target": finding_target,
                     "parameter": finding.parameter,
                     "location": finding.location,
                     "technique": finding.technique,

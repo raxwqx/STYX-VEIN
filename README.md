@@ -28,9 +28,10 @@
 ```
 
 STYX-VEIN probes URL parameters, marked injection points and form bodies with
-**error-based**, **boolean-based** and optional **time-based** tests. It reports
-evidence and exits with a CI-friendly code. It does **not** extract data, read
-or write files, run OS commands, escalate privileges or modify the target.
+**error-based**, **boolean-based** and optional **time-based** tests. It can
+also crawl a site to discover links and forms. It reports evidence and exits
+with a CI-friendly code. It does **not** extract data, read or write files, run
+OS commands, escalate privileges or modify the target.
 
 ---
 
@@ -43,6 +44,7 @@ or write files, run OS commands, escalate privileges or modify the target.
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [Detection techniques](#detection-techniques)
+- [Command reference](#command-reference)
 - [Outputs](#outputs)
 - [Scope and authorization](#scope-and-authorization)
 - [Performance and limits](#performance-and-limits)
@@ -77,12 +79,14 @@ is deliberately small:
 | **Three detection engines** | Error signatures for SQLite, MySQL, PostgreSQL, MSSQL and Oracle; boolean response diffing; optional time delays. |
 | **Fast local scans** | Keep-alive HTTP, thread pool, shared rate limiter and the loopback-only `--turbo` preset. |
 | **Flexible targets** | Query strings, `*`-marked path/query points, form-encoded POST bodies and custom methods. |
+| **Bounded crawling** | `--crawl` follows same-host links, discovers GET/POST forms and scans their parameters, with page and depth limits. |
+| **Auth and pacing** | HTTP Basic auth, bearer tokens, and `--delay`/`--jitter` for polite scans. |
 | **Scope guard** | Loopback allowed by default; non-loopback targets require `--authorized` **and** a matching `--allow-host`. |
 | **Four report formats** | JSON evidence, CSV rows, a Markdown report and SARIF 2.1.0 for CI dashboards. |
 | **Confidence filter** | Report only `LOW`, `MEDIUM` or `HIGH` confidence signals with `--min-confidence`. |
 | **HTTP proxy support** | Route probes through Burp, ZAP or another intercepting proxy with `--proxy`. |
 | **TLS controls** | Custom User-Agent, extra headers, cookies and `--insecure` for lab certificates. |
-| **27 tests** | Real end-to-end tests against a bundled vulnerable lab server. |
+| **31 tests** | Real end-to-end tests against a bundled vulnerable lab server. |
 
 ---
 
@@ -102,7 +106,7 @@ is deliberately small:
 ```console
 $ pipx install git+https://github.com/raxwqx/STYX-VEIN.git
 $ styx-vein --version
-STYX-VEIN 0.2.0
+STYX-VEIN 0.3.0
 ```
 
 ### Option 2 — pip in a virtual environment
@@ -178,6 +182,12 @@ $ styx-vein -u "http://127.0.0.1:8799/safe?id=1" --technique EB
 [*] no findings
 ```
 
+Or let the crawler find the lab's links and forms:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/" --crawl
+```
+
 ---
 
 ## Usage
@@ -223,6 +233,48 @@ $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --turbo \
 # High-confidence findings only
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --min-confidence HIGH
 ```
+
+### Crawl a site
+
+Point `--crawl` at a page and STYX-VEIN follows same-host links, discovers HTML
+forms, and scans every query parameter and form field it finds:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/" --crawl --crawl-pages 10 --crawl-depth 2
+```
+
+Crawling is bounded and conservative:
+
+- exact same host and port only;
+- at most `--crawl-pages` pages (default 12) and `--crawl-depth` links deep
+  (default 2);
+- at most 40 discovered targets per scan;
+- links that look destructive (`logout`, `delete`, `remove`, `reset`, ...) are
+  skipped;
+- redirects are not followed, and every crawl request consumes the same
+  `--max-requests` budget and rate limit as the scan.
+
+The crawler reads static HTML. It does not execute JavaScript, so client-side
+rendered links and forms are not discovered.
+
+### Authenticated and paced scans
+
+```console
+# HTTP Basic auth
+$ styx-vein -u "http://127.0.0.1:8799/basic?id=1" --auth admin:s3cr3t
+
+# Bearer token
+$ styx-vein -u "https://staging.example.test/item?id=1" \
+            --bearer "$TOKEN" --authorized --allow-host staging.example.test
+
+# Slow down on a sensitive staging system
+$ styx-vein -u "https://staging.example.test/item?id=1" \
+            --authorized --allow-host staging.example.test \
+            --rate 5 --delay 0.4 --jitter 0.3
+```
+
+`--auth` and `--bearer` are mutually exclusive. Credentials are used only for
+the request headers and are never written to reports.
 
 ### Through an intercepting proxy
 
@@ -294,6 +346,46 @@ positives or false negatives; findings are signals, not proof.
 
 ---
 
+## Command reference
+
+| Option | Description |
+|:--|:--|
+| `-u, --url URL` | Target URL; `*` marks one injection point. |
+| `--data BODY` | Form-encoded POST body; `*` marks one field. |
+| `--method METHOD` | Override the HTTP method. |
+| `--crawl` | Discover same-host links and forms. |
+| `--crawl-depth N` | Link depth for crawling, `0`–`4` (default: 2). |
+| `--crawl-pages N` | Maximum HTML pages fetched, `1`–`50` (default: 12). |
+| `--cookie VALUE` | Cookie header. |
+| `--header "Name: value"` | Extra header; repeatable. |
+| `--auth USER:PASS` | HTTP Basic authentication. |
+| `--bearer TOKEN` | Bearer token authentication. |
+| `--user-agent VALUE` | Custom User-Agent. |
+| `--technique EBT` | `E` error, `B` boolean, `T` time (default: `EB`). |
+| `--threads N` | Parallel parameters, `1`–`32` (default: 6). |
+| `--rate N` | Global requests per second, `1`–`200` (default: 25). |
+| `--delay SECONDS` | Fixed delay between requests, `0`–`5`. |
+| `--jitter SECONDS` | Extra random delay, `0`–`5`. |
+| `--timeout SECONDS` | Per-request timeout, `1`–`60` (default: 10). |
+| `--max-requests N` | Hard request budget, `10`–`5000` (default: 800). |
+| `--time-sec SECONDS` | Delay for time-based probes (default: 2). |
+| `--turbo` | Loopback-only preset: 16 workers, 100 req/s. |
+| `--proxy URL` | HTTP proxy, optionally `http://user:pass@host:port`. |
+| `--insecure` | Disable TLS certificate verification. |
+| `--authorized` | Confirm written authorization for a remote target. |
+| `--allow-host HOST` | Remote host allowlist; repeatable and wildcard-aware. |
+| `--min-confidence LEVEL` | `LOW`, `MEDIUM` or `HIGH` (default: `LOW`). |
+| `--json PATH` | Write JSON evidence. |
+| `--csv PATH` | Write CSV findings. |
+| `--md PATH` | Write a Markdown report. |
+| `--sarif PATH` | Write a SARIF 2.1.0 log. |
+| `--quiet` | Suppress banner and progress output. |
+| `--no-color` | Disable ANSI colour. |
+| `--batch` | Never prompt; `--url` is required. |
+| `--version` | Print the version and exit. |
+
+---
+
 ## Outputs
 
 | Format | Flag | Best for |
@@ -329,6 +421,8 @@ STYX-VEIN is built for **authorized** testing only.
 - `--allow-host` accepts exact hosts and shell-style wildcards such as
   `*.staging.example.test`.
 - `--turbo` is refused for non-loopback targets.
+- `--crawl` stays on the start host and port and skips destructive-looking
+  paths.
 - There are no load-testing or denial-of-service features.
 
 > ⚖️ Testing a system without written permission may be illegal. You are
@@ -349,6 +443,8 @@ guidance.
 - **One retry** on a closed idle keep-alive socket for safe methods.
 - **Baseline** is sampled three times; time-based checks require two slow
   responses.
+- **Crawling** is capped by pages, depth, target count and the shared request
+  budget; crawl requests count toward the same total as probes.
 
 These limits keep scans predictable for labs and staging systems. Raise them
 deliberately, not accidentally.
@@ -361,6 +457,7 @@ deliberately, not accidentally.
 STYX-VEIN/
 ├── styx_vein/
 │   ├── cli.py          # arguments, interactive mode, output wiring
+│   ├── crawl.py        # bounded same-origin crawling and form discovery
 │   ├── engine.py       # target parsing, scope guard, scan engine
 │   ├── http.py         # keep-alive client and proxy support
 │   ├── payloads.py     # small detection probes and error signatures
@@ -384,8 +481,9 @@ $ python3 -m unittest discover -s tests -v
 ```
 
 The suite starts a real loopback server and covers error, boolean and time
-detection, POST bodies, `*` markers, a parameterized safe endpoint, proxy
-routing, the request budget, scope rules, report formats, and CLI errors.
+detection, POST bodies, `*` markers, a parameterized safe endpoint, crawl
+discovery, form scanning, Basic auth, proxy routing, the request budget, scope
+rules, report formats, multi-target reports, and CLI errors.
 
 Continuous integration runs the same suite on Python 3.11, 3.12 and 3.13.
 
@@ -395,9 +493,9 @@ Continuous integration runs the same suite on Python 3.11, 3.12 and 3.13.
 
 - This is **not sqlmap**. It does not dump data, read or write files, open
   shells, escalate privileges, or automate WAF bypass.
-- It does not crawl a site or discover endpoints; you supply the target and
-  parameters.
-- It does not currently parse HTML forms automatically.
+- The crawler reads static HTML only; JavaScript-rendered links, SPAs and
+  authenticated client-side routes are not discovered.
+- It does not submit JavaScript-driven forms or bypass CAPTCHAs.
 - Findings depend on runtime behaviour. Custom error pages, caching, WAFs and
   highly dynamic content can cause false positives or false negatives.
 - No scanner is perfect. Treat findings as leads for manual verification.

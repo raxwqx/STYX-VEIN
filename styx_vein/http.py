@@ -84,7 +84,7 @@ class HttpSession:
         base_url: str,
         timeout: float = 10.0,
         verify: bool = True,
-        user_agent: str = "STYX-VEIN/0.2",
+        user_agent: str = "STYX-VEIN/0.3",
         proxy: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)

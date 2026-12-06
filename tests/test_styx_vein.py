@@ -1,9 +1,11 @@
 import csv
 import http.client
+import io
 import json
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +13,7 @@ from urllib.parse import urlsplit
 from demo.vulnerable_server import make_server
 from styx_vein import __version__, ui
 from styx_vein.cli import main
+from styx_vein.crawl import Crawler
 from styx_vein.engine import (
     BudgetExceeded,
     RequestBudget,
@@ -18,6 +21,7 @@ from styx_vein.engine import (
     ScopeError,
     Target,
     check_scope,
+    combine_results,
 )
 from styx_vein.report import write_csv, write_json, write_markdown, write_sarif
 
@@ -190,6 +194,109 @@ class ProxyTests(LabCase):
         result = self.scan("/product?id=1", "E", proxy=self.proxy_url)
         self.assertTrue(result.findings)
         self.assertEqual(result.findings[0].technique, "error")
+
+
+class CrawlTests(LabCase):
+    def test_crawler_discovers_links_and_forms(self):
+        crawler = Crawler(
+            self.base + "/",
+            max_pages=8,
+            depth=2,
+            budget=RequestBudget(30),
+        )
+        outcome = crawler.run()
+        self.assertGreaterEqual(outcome.pages, 4)
+        self.assertFalse(outcome.errors)
+        targets = {(target.method, target.raw_url, target.data) for target in outcome.targets}
+        self.assertIn(("GET", self.base + "/product?id=1", None), targets)
+        self.assertIn(("GET", self.base + "/time?id=1", None), targets)
+        self.assertIn(
+            ("POST", self.base + "/login", "username=admin&password=x"),
+            targets,
+        )
+
+    def test_cli_crawl_finds_form_and_link_findings(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = main(
+                [
+                    "-u",
+                    self.base + "/",
+                    "--crawl",
+                    "--crawl-pages",
+                    "6",
+                    "--crawl-depth",
+                    "1",
+                    "--technique",
+                    "E",
+                    "--max-requests",
+                    "120",
+                    "--quiet",
+                    "--no-color",
+                ]
+            )
+        self.assertEqual(code, 1)
+        output = buffer.getvalue()
+        self.assertIn("/login", output)
+        self.assertIn("/product?id=1", output)
+
+    def test_basic_auth_unlocks_endpoint(self):
+        without = main(
+            [
+                "-u",
+                self.base + "/basic?id=1",
+                "--technique",
+                "E",
+                "--quiet",
+                "--no-color",
+            ]
+        )
+        self.assertEqual(without, 0)
+        with redirect_stdout(io.StringIO()):
+            with_auth = main(
+                [
+                    "-u",
+                    self.base + "/basic?id=1",
+                    "--auth",
+                    "admin:s3cr3t",
+                    "--technique",
+                    "E",
+                    "--quiet",
+                    "--no-color",
+                ]
+            )
+        self.assertEqual(with_auth, 1)
+
+    def test_combined_reports_include_targets(self):
+        first = Scanner(
+            Target(self.base + "/product?id=1"),
+            techniques="E",
+            threads=1,
+            rate=200,
+            budget=RequestBudget(50),
+        ).scan()
+        second = Scanner(
+            Target(self.base + "/login", data="username=admin&password=x"),
+            techniques="E",
+            threads=1,
+            rate=200,
+            budget=RequestBudget(50),
+        ).scan()
+        result = combine_results([first, second], target=self.base + "/")
+        self.assertEqual(len(result.targets), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            payload = json.loads(
+                write_json(result, Path(directory) / "out.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(len(payload["targets"]), 2)
+            self.assertTrue(all(finding["target"] for finding in payload["findings"]))
+            markdown = write_markdown(result, Path(directory) / "out.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("## Targets", markdown)
+            self.assertIn("| Target |", markdown)
 
 
 class ScopeAndTargetTests(unittest.TestCase):

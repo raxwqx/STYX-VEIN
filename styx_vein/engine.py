@@ -12,6 +12,7 @@ import difflib
 import fnmatch
 import html
 import ipaddress
+import random
 import re
 import statistics
 import threading
@@ -63,9 +64,11 @@ class Finding:
     payload: str
     evidence: str
     dbms: str | None = None
+    target: str = ""
 
     def as_dict(self) -> dict:
         return {
+            "target": self.target,
             "parameter": self.parameter,
             "location": self.location,
             "technique": self.technique,
@@ -89,6 +92,7 @@ class ScanResult:
     points: list[str]
     errors: list[str]
     scope: str
+    targets: list[str] = field(default_factory=list)
     tool: str = "STYX-VEIN"
     version: str = __version__
 
@@ -97,6 +101,7 @@ class ScanResult:
             "tool": self.tool,
             "version": self.version,
             "target": self.target,
+            "targets": self.targets or [self.target],
             "method": self.method,
             "techniques": self.techniques,
             "started_at": self.started_at,
@@ -187,6 +192,9 @@ class Target:
     def point_labels(self) -> list[str]:
         return [f"{point.label} ({point.location})" for point in self.points]
 
+    def key(self) -> tuple[str, str, str | None]:
+        return self.method, self.raw_url, self.data
+
     def build(self, point: Point, payload: str) -> tuple[str, str, str | None]:
         """Return ``(method, url, body)`` for one probe."""
         method = self.method or "GET"
@@ -271,13 +279,17 @@ def check_scope(
 
 
 class RateLimiter:
-    def __init__(self, rate: float) -> None:
+    def __init__(
+        self, rate: float, delay: float = 0.0, jitter: float = 0.0
+    ) -> None:
         self.interval = 0.0 if rate <= 0 else 1.0 / float(rate)
+        self.delay = max(0.0, float(delay))
+        self.jitter = max(0.0, float(jitter))
         self._next = time.monotonic()
         self._lock = threading.Lock()
 
     def wait(self) -> None:
-        if self.interval <= 0:
+        if self.interval <= 0 and not self.delay and not self.jitter:
             return
         with self._lock:
             now = time.monotonic()
@@ -285,6 +297,8 @@ class RateLimiter:
                 time.sleep(self._next - now)
                 now = time.monotonic()
             self._next = now + self.interval
+        if self.delay or self.jitter:
+            time.sleep(self.delay + random.uniform(0.0, self.jitter))
 
 
 class RequestBudget:
@@ -298,6 +312,47 @@ class RequestBudget:
             if self.count >= self.limit:
                 raise BudgetExceeded(f"request budget exhausted ({self.limit})")
             self.count += 1
+
+
+def combine_results(
+    results: list[ScanResult], target: str | None = None
+) -> ScanResult:
+    """Merge per-target results into one reportable result."""
+    if not results:
+        raise ValueError("no scan results to combine")
+    if len(results) == 1:
+        result = results[0]
+        if not result.targets:
+            result.targets = [result.target]
+        return result
+
+    findings = [finding for result in results for finding in result.findings]
+    errors: list[str] = []
+    for result in results:
+        for error in result.errors:
+            if error not in errors:
+                errors.append(error)
+
+    methods = {result.method for result in results}
+    targets = [result.target for result in results]
+    return ScanResult(
+        target=target or results[0].target,
+        method=methods.pop() if len(methods) == 1 else "MULTI",
+        techniques=results[0].techniques,
+        started_at=results[0].started_at,
+        duration=sum(result.duration for result in results),
+        requests=sum(result.requests for result in results),
+        findings=findings,
+        baseline=results[0].baseline,
+        points=[
+            f"{point} @ {result.target}"
+            for result in results
+            for point in result.points
+        ],
+        errors=errors,
+        scope=results[0].scope,
+        targets=targets,
+    )
 
 
 def _similarity(left: str, right: str) -> float:
@@ -343,9 +398,13 @@ class Scanner:
         max_requests: int = 800,
         time_sec: float = 2.0,
         verify: bool = True,
-        user_agent: str = "STYX-VEIN/0.2",
+        user_agent: str = "STYX-VEIN/0.3",
         scope: str = "loopback only",
         proxy: str | None = None,
+        delay: float = 0.0,
+        jitter: float = 0.0,
+        limiter: RateLimiter | None = None,
+        budget: RequestBudget | None = None,
         on_point_done=None,
     ) -> None:
         self.target = target
@@ -353,10 +412,9 @@ class Scanner:
         if not set(self.techniques) <= set("EBT") or not self.techniques:
             raise ValueError("techniques must be a non-empty subset of E, B, T")
         self.threads = max(1, int(threads))
-        self.rate = RateLimiter(rate)
-        self.rate_value = float(rate)
+        self.rate = limiter or RateLimiter(rate, delay, jitter)
         self.timeout = float(timeout)
-        self.budget = RequestBudget(max_requests)
+        self.budget = budget or RequestBudget(max_requests)
         self.time_sec = float(time_sec)
         self.verify = bool(verify)
         self.user_agent = user_agent
@@ -414,6 +472,7 @@ class Scanner:
     def scan(self) -> ScanResult:
         started = time.perf_counter()
         started_at = datetime.now(timezone.utc).isoformat()
+        requests_before = self.budget.count
         errors: list[str] = []
 
         baseline_session = self._session()
@@ -460,14 +519,19 @@ class Scanner:
             if exhausted not in errors and len(errors) < MAX_ERRORS:
                 errors.append(exhausted)
 
-        findings.sort(key=lambda finding: (finding.parameter, finding.technique))
+        for finding in findings:
+            if not finding.target:
+                finding.target = self.target.raw_url
+        findings.sort(
+            key=lambda finding: (finding.parameter, finding.technique)
+        )
         return ScanResult(
             target=self.target.raw_url,
             method=self.target.method,
             techniques=self.techniques,
             started_at=started_at,
             duration=time.perf_counter() - started,
-            requests=self.budget.count,
+            requests=self.budget.count - requests_before,
             findings=findings,
             baseline={
                 "status": self.baseline_status,
@@ -477,6 +541,7 @@ class Scanner:
             points=self.target.point_labels(),
             errors=errors,
             scope=self.scope,
+            targets=[self.target.raw_url],
         )
 
     def _scan_point(self, point: Point) -> PointOutcome:

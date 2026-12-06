@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import sys
+import time
 import traceback
 from urllib.parse import urlsplit
 
 from . import __version__
 from . import ui
-from .engine import Scanner, ScopeError, ScanError, Target, check_scope
+from .crawl import Crawler
+from .engine import (
+    RateLimiter,
+    RequestBudget,
+    Scanner,
+    ScopeError,
+    ScanError,
+    Target,
+    check_scope,
+    combine_results,
+)
 from .report import write_csv, write_json, write_markdown, write_sarif
 
 TECHNIQUE_NAMES = {
@@ -67,6 +79,13 @@ examples:
   styx-vein -u "http://127.0.0.1:8799/login" \
             --data "username=admin&password=x"
 
+  # crawl a local site, discover forms and scan every parameter
+  styx-vein -u "http://127.0.0.1:8799/" --crawl --crawl-pages 10
+
+  # authenticated crawl through a proxy
+  styx-vein -u "http://127.0.0.1:8799/" --crawl \
+            --auth admin:s3cr3t --proxy http://127.0.0.1:8080
+
   # fast local scan + JSON evidence
   styx-vein -u "http://127.0.0.1:8799/product?id=1" --turbo --json out.json
 
@@ -91,7 +110,35 @@ safety:
         help="Form-encoded POST body. Use * to mark one point instead of testing every field.",
     )
     parser.add_argument("--method", help="Override the HTTP method (default: GET, or POST with --data).")
+    parser.add_argument(
+        "--crawl",
+        action="store_true",
+        help="Crawl same-host pages, discover forms and scan their parameters.",
+    )
+    parser.add_argument(
+        "--crawl-depth",
+        type=int,
+        default=2,
+        help="Maximum link depth when crawling (0-4, default: 2).",
+    )
+    parser.add_argument(
+        "--crawl-pages",
+        type=int,
+        default=12,
+        help="Maximum HTML pages fetched while crawling (1-50, default: 12).",
+    )
     parser.add_argument("--cookie", help="Cookie header value.")
+    auth = parser.add_mutually_exclusive_group()
+    auth.add_argument(
+        "--auth",
+        metavar="USER:PASS",
+        help="HTTP Basic authentication credentials.",
+    )
+    auth.add_argument(
+        "--bearer",
+        metavar="TOKEN",
+        help="Bearer token for the Authorization header.",
+    )
     parser.add_argument(
         "--header",
         action="append",
@@ -107,6 +154,18 @@ safety:
     )
     parser.add_argument("--threads", type=int, default=6, help="Parallel parameters (1-32, default: 6).")
     parser.add_argument("--rate", type=float, default=25.0, help="Global request rate per second (1-200, default: 25).")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="Extra fixed delay between requests in seconds (0-5, default: 0).",
+    )
+    parser.add_argument(
+        "--jitter",
+        type=float,
+        default=0.0,
+        help="Extra random delay between requests in seconds (0-5, default: 0).",
+    )
     parser.add_argument("--timeout", type=float, default=10.0, help="Per-request timeout in seconds (default: 10).")
     parser.add_argument("--max-requests", type=int, default=800, help="Hard request budget (10-5000, default: 800).")
     parser.add_argument("--time-sec", type=float, default=2.0, help="Delay used by time-based probes (default: 2).")
@@ -204,6 +263,16 @@ def _validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
         parser.error("--threads must be between 1 and 32")
     if not 1 <= args.rate <= 200:
         parser.error("--rate must be between 1 and 200")
+    if not 0 <= args.delay <= 5:
+        parser.error("--delay must be between 0 and 5 seconds")
+    if not 0 <= args.jitter <= 5:
+        parser.error("--jitter must be between 0 and 5 seconds")
+    if not 0 <= args.crawl_depth <= 4:
+        parser.error("--crawl-depth must be between 0 and 4")
+    if not 1 <= args.crawl_pages <= 50:
+        parser.error("--crawl-pages must be between 1 and 50")
+    if args.auth and ":" not in args.auth:
+        parser.error("--auth must look like USER:PASS")
     if not 1 <= args.timeout <= 60:
         parser.error("--timeout must be between 1 and 60 seconds")
     if not 10 <= args.max_requests <= 5000:
@@ -232,29 +301,105 @@ def main(argv: list[str] | None = None) -> int:
 
     _validate(args, parser)
 
+    overall_start = time.perf_counter()
     try:
         headers = _parse_headers(args.header)
         if args.cookie:
             headers["Cookie"] = args.cookie
+        if args.auth:
+            token = base64.b64encode(args.auth.encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {token}"
+        elif args.bearer:
+            headers["Authorization"] = f"Bearer {args.bearer}"
+
         scope = check_scope(args.url, args.allow_host, args.authorized)
         if args.turbo:
             if "loopback" not in scope:
                 raise ScopeError("--turbo is loopback-only")
             args.threads = max(args.threads, 16)
             args.rate = max(args.rate, 100.0)
-        target = Target(args.url, args.data, headers, args.method)
+
+        initial_target: Target | None = None
+        initial_error = ""
+        try:
+            initial_target = Target(args.url, args.data, headers, args.method)
+        except ValueError as exc:
+            if not args.crawl:
+                raise
+            initial_error = str(exc)
+
+        limiter = RateLimiter(args.rate, args.delay, args.jitter)
+        budget = RequestBudget(args.max_requests)
+
+        crawl_targets: list[Target] = []
+        crawl_pages = 0
+        crawl_requests = 0
+        if args.crawl:
+            def on_crawl_page(url: str, status: int, pages: int, limit: int) -> None:
+                if not args.quiet:
+                    ui.info(f"crawl {pages}/{limit} · HTTP {status} · {url}")
+
+            crawler = Crawler(
+                args.url.replace("*", ""),
+                headers=headers,
+                timeout=args.timeout,
+                verify=not args.insecure,
+                user_agent=args.user_agent,
+                proxy=args.proxy,
+                limiter=limiter,
+                budget=budget,
+                max_pages=args.crawl_pages,
+                depth=args.crawl_depth,
+                on_page=on_crawl_page,
+            )
+            crawl_outcome = crawler.run()
+            crawl_targets = crawl_outcome.targets
+            crawl_pages = crawl_outcome.pages
+            crawl_requests = crawl_outcome.requests
+            if not args.quiet:
+                for error in crawl_outcome.errors[:3]:
+                    ui.warn(error)
+
+        targets: list[Target] = []
+        seen: set[tuple[str, str, str | None]] = set()
+        candidates = [initial_target] if initial_target is not None else []
+        candidates.extend(crawl_targets)
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            key = candidate.key()
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append(candidate)
+
+        if not targets:
+            detail = f" ({initial_error})" if initial_error else ""
+            raise ValueError(
+                "No injection points discovered"
+                f"{detail}. Add a query parameter, use --data, or run --crawl "
+                "against a page with links or forms."
+            )
     except (ScopeError, ValueError) as exc:
         ui.fail(str(exc))
         return 2
 
     if not args.quiet:
         ui.info(f"target   {args.url}")
-        ui.info(f"method   {target.method}")
-        ui.info(f"points   {', '.join(target.point_labels())}")
+        if initial_target is not None:
+            ui.info(f"method   {initial_target.method}")
+            ui.info(f"points   {', '.join(initial_target.point_labels())}")
+        if args.crawl:
+            ui.info(
+                f"crawl    {crawl_pages} page(s) · {len(targets)} target(s) · "
+                f"depth {args.crawl_depth} · {crawl_requests} request(s)"
+            )
         ui.info(
             f"mode     {_technique_text(args.technique)} · {args.threads} workers · "
             f"{args.rate:g} req/s · budget {args.max_requests}"
         )
+        if args.delay or args.jitter:
+            ui.info(f"pacing   delay {args.delay:g}s · jitter {args.jitter:g}s")
         ui.info(f"scope    {scope}")
         if args.proxy:
             ui.info(f"proxy    {_mask_proxy(args.proxy)}")
@@ -263,27 +408,50 @@ def main(argv: list[str] | None = None) -> int:
             ui.warn("turbo preset enabled (loopback only)")
         ui.rule()
 
-    def on_point_done(label: str, requests: int, findings: int, elapsed: float) -> None:
-        if not args.quiet:
-            ui.point_done(label, requests, findings, elapsed)
-
-    scanner = Scanner(
-        target,
-        techniques=args.technique,
-        threads=args.threads,
-        rate=args.rate,
-        timeout=args.timeout,
-        max_requests=args.max_requests,
-        time_sec=args.time_sec,
-        verify=not args.insecure,
-        user_agent=args.user_agent,
-        scope=scope,
-        proxy=args.proxy,
-        on_point_done=on_point_done,
-    )
-
+    results = []
     try:
-        result = scanner.scan()
+        for index, target in enumerate(targets, 1):
+            if budget.count >= budget.limit:
+                if not args.quiet:
+                    ui.warn("request budget exhausted before the next target")
+                break
+            if not args.quiet and len(targets) > 1:
+                ui.info(f"scan {index}/{len(targets)} · {target.method} {target.raw_url}")
+
+            def on_point_done(
+                label: str,
+                requests: int,
+                findings: int,
+                elapsed: float,
+                _target: Target = target,
+            ) -> None:
+                if not args.quiet:
+                    prefix = f"{_target.raw_url} · " if len(targets) > 1 else ""
+                    ui.point_done(prefix + label, requests, findings, elapsed)
+
+            scanner = Scanner(
+                target,
+                techniques=args.technique,
+                threads=args.threads,
+                rate=args.rate,
+                timeout=args.timeout,
+                max_requests=args.max_requests,
+                time_sec=args.time_sec,
+                verify=not args.insecure,
+                user_agent=args.user_agent,
+                scope=scope,
+                proxy=args.proxy,
+                limiter=limiter,
+                budget=budget,
+                on_point_done=on_point_done,
+            )
+            try:
+                results.append(scanner.scan())
+            except ScanError as exc:
+                if len(targets) == 1:
+                    raise
+                if not args.quiet:
+                    ui.warn(f"skip {target.raw_url}: {exc}")
     except KeyboardInterrupt:
         ui.warn("interrupted")
         return 130
@@ -296,6 +464,17 @@ def main(argv: list[str] | None = None) -> int:
             traceback.print_exc()
         return 2
 
+    if not results:
+        ui.fail(
+            "No target could be scanned. Increase --max-requests or reduce "
+            "--crawl-pages."
+        )
+        return 2
+
+    result = combine_results(results, target=args.url)
+    result.requests = budget.count
+    result.duration = time.perf_counter() - overall_start
+
     threshold = CONFIDENCE_RANK[args.min_confidence]
     result.findings = [
         finding
@@ -303,14 +482,16 @@ def main(argv: list[str] | None = None) -> int:
         if CONFIDENCE_RANK.get(finding.confidence.upper(), 0) >= threshold
     ]
 
+    show_target = len(result.targets) > 1
     if args.quiet:
         for finding in result.findings:
+            prefix = f"{finding.target} · " if show_target else ""
             ui.ok(
-                f"{finding.parameter} ({finding.location}) "
+                f"{prefix}{finding.parameter} ({finding.location}) "
                 f"{finding.technique}/{finding.confidence}: {finding.evidence}"
             )
     else:
-        ui.findings(result.findings)
+        ui.findings(result.findings, show_target=show_target)
         ui.summary(result.requests, result.duration, len(result.findings))
     for message in result.errors:
         if not args.quiet:

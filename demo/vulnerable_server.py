@@ -9,9 +9,10 @@ endpoint shows the parameterised alternative.
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
 import html
 import sqlite3
-import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -80,15 +81,39 @@ class Handler(BaseHTTPRequestHandler):
                 _page(
                     "STYX-VEIN demo lab",
                     "<p>Intentionally vulnerable. Local use only.</p>"
+                    "<h2>Links</h2>"
                     "<ul>"
                     "<li><a href='/product?id=1'>/product?id=1</a> — string-formatted SQL</li>"
                     "<li><a href='/safe?id=1'>/safe?id=1</a> — parameterised SQL</li>"
                     "<li><a href='/time?id=1'>/time?id=1</a> — blind timing endpoint</li>"
-                    "</ul>",
+                    "<li><a href='/basic?id=1'>/basic?id=1</a> — Basic auth (admin / s3cr3t)</li>"
+                    "</ul>"
+                    "<h2>Forms</h2>"
+                    "<form action='/product' method='get'>"
+                    "<label>Product id <input name='id' value='1'></label> "
+                    "<button>Open product</button></form>"
+                    "<form action='/login' method='post'>"
+                    "<label>User <input name='username' value='admin'></label> "
+                    "<label>Password <input type='password' name='password' value='x'></label> "
+                    "<button>Log in</button></form>",
                 ),
             )
             return
 
+        if parts.path == "/basic":
+            expected = "Basic " + base64.b64encode(b"admin:s3cr3t").decode("ascii")
+            provided = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(provided, expected):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="STYX-VEIN lab"')
+                body = _page("Authentication required", "<p>Use admin / s3cr3t.</p>")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._product(query)
+            return
         if parts.path == "/product":
             self._product(query)
             return

@@ -3,6 +3,28 @@
 All notable changes to STYX-VEIN are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-06
+
+### Added
+
+- Bounded, same-origin crawling with `--crawl`, `--crawl-depth` and
+  `--crawl-pages`.
+- Automatic discovery and scanning of links with query parameters and HTML
+  forms, including GET and POST forms.
+- `--auth USER:PASS` for HTTP Basic authentication and `--bearer TOKEN` for
+  bearer tokens.
+- `--delay` and `--jitter` for paced requests in sensitive environments.
+- Multi-target scanning with `targets` in JSON, a target column in CSV and
+  Markdown, and per-finding target locations in SARIF.
+- Scope, destructive-path and request-budget guards for crawling.
+- Tests for crawl discovery, crawl scanning, Basic auth and combined reports.
+
+### Changed
+
+- The demo lab now includes HTML forms and a Basic-auth endpoint for testing.
+- Per-scan request accounting now works correctly with a shared budget.
+- The findings table shows the target when a scan covers multiple URLs.
+
 ## [0.2.0] — 2026-12-06
 
 ### Added

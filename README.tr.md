@@ -29,9 +29,10 @@
 
 STYX-VEIN; URL parametrelerini, `*` ile işaretlenmiş injection noktalarını ve
 form gövdelerini **error-based**, **boolean-based** ve isteğe bağlı
-**time-based** testlerle inceler. Kanıt üretir ve CI dostu çıkış kodu döndürür.
-Veri çekmez, dosya okumaz/yazmaz, OS komutu çalıştırmaz, yetki yükseltmez ve
-hedefte değişiklik yapmaz.
+**time-based** testlerle inceler. Linkleri ve formları keşfetmek için siteyi
+crawl da edebilir. Kanıt üretir ve CI dostu çıkış kodu döndürür. Veri çekmez,
+dosya okumaz/yazmaz, OS komutu çalıştırmaz, yetki yükseltmez ve hedefte
+değişiklik yapmaz.
 
 ---
 
@@ -44,6 +45,7 @@ hedefte değişiklik yapmaz.
 - [Hızlı başlangıç](#hızlı-başlangıç)
 - [Kullanım](#kullanım)
 - [Tespit teknikleri](#tespit-teknikleri)
+- [Komut referansı](#komut-referansı)
 - [Çıktılar](#çıktılar)
 - [Kapsam ve yetkilendirme](#kapsam-ve-yetkilendirme)
 - [Performans ve sınırlar](#performans-ve-sınırlar)
@@ -77,12 +79,14 @@ bilerek küçük tutuldu:
 | **Üç tespit motoru** | SQLite, MySQL, PostgreSQL, MSSQL ve Oracle hata imzaları; boolean yanıt farkı; isteğe bağlı zaman gecikmesi. |
 | **Hızlı yerel tarama** | Keep-alive HTTP, thread pool, ortak rate limiter ve loopback'e özel `--turbo`. |
 | **Esnek hedefler** | Query string, `*` işaretli path/query noktası, form-encoded POST gövdesi ve özel HTTP metodu. |
+| **Sınırlı crawl** | `--crawl` aynı hosttaki linkleri izler, GET/POST formlarını bulur ve parametrelerini tarar; sayfa ve derinlik sınırlıdır. |
+| **Kimlik doğrulama ve tempo** | HTTP Basic auth, bearer token ve nazik taramalar için `--delay`/`--jitter`. |
 | **Kapsam koruması** | Loopback varsayılan; uzak hedef için `--authorized` **ve** eşleşen `--allow-host`. |
 | **Dört rapor formatı** | JSON kanıtı, CSV satırları, Markdown raporu ve CI panoları için SARIF 2.1.0. |
 | **Güven filtresi** | `--min-confidence` ile yalnızca `LOW`, `MEDIUM` veya `HIGH` sinyalleri raporla. |
 | **HTTP proxy desteği** | Burp, ZAP veya başka bir araya giren proxy üzerinden `--proxy` ile tara. |
 | **TLS kontrolleri** | Özel User-Agent, ek header, cookie ve laboratuvar sertifikaları için `--insecure`. |
-| **27 test** | Paket içindeki zafiyetli lab sunucusuna karşı gerçek uçtan uca testler. |
+| **31 test** | Paket içindeki zafiyetli lab sunucusuna karşı gerçek uçtan uca testler. |
 
 ---
 
@@ -102,7 +106,7 @@ bilerek küçük tutuldu:
 ```console
 $ pipx install git+https://github.com/raxwqx/STYX-VEIN.git
 $ styx-vein --version
-STYX-VEIN 0.2.0
+STYX-VEIN 0.3.0
 ```
 
 ### Seçenek 2 — sanal ortamda pip
@@ -178,6 +182,12 @@ $ styx-vein -u "http://127.0.0.1:8799/safe?id=1" --technique EB
 [*] no findings
 ```
 
+Ya da crawler'ın lab linklerini ve formlarını bulmasına izin ver:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/" --crawl
+```
+
 ---
 
 ## Kullanım
@@ -223,6 +233,47 @@ $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --turbo \
 # Yalnızca yüksek güvenli bulgular
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --min-confidence HIGH
 ```
+
+### Site crawl etme
+
+`--crawl` verilen sayfadan başlar, aynı hosttaki linkleri izler, HTML formlarını
+bulur ve bulduğu tüm query parametreleri ile form alanlarını tarar:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/" --crawl --crawl-pages 10 --crawl-depth 2
+```
+
+Crawl sınırlı ve temkinlidir:
+
+- yalnızca aynı host ve port;
+- en fazla `--crawl-pages` sayfa (varsayılan 12) ve `--crawl-depth` link
+  derinliği (varsayılan 2);
+- tarama başına en fazla 40 keşfedilen hedef;
+- `logout`, `delete`, `remove`, `reset` gibi yıkıcı görünen linkler atlanır;
+- redirect'ler takip edilmez; her crawl isteği aynı `--max-requests` bütçesini
+  ve hız limitini kullanır.
+
+Crawler statik HTML okur. JavaScript çalıştırmaz; bu nedenle istemci tarafında
+oluşturulan link ve formlar keşfedilmez.
+
+### Kimlik doğrulamalı ve tempolu taramalar
+
+```console
+# HTTP Basic auth
+$ styx-vein -u "http://127.0.0.1:8799/basic?id=1" --auth admin:s3cr3t
+
+# Bearer token
+$ styx-vein -u "https://staging.example.test/item?id=1" \
+            --bearer "$TOKEN" --authorized --allow-host staging.example.test
+
+# Hassas bir staging sisteminde yavaşla
+$ styx-vein -u "https://staging.example.test/item?id=1" \
+            --authorized --allow-host staging.example.test \
+            --rate 5 --delay 0.4 --jitter 0.3
+```
+
+`--auth` ve `--bearer` birlikte kullanılamaz. Kimlik bilgileri yalnızca istek
+header'larında kullanılır ve raporlara yazılmaz.
 
 ### Araya giren proxy üzerinden
 
@@ -293,6 +344,46 @@ yine de yanlış pozitif/negatif üretebilir; bulgular kanıt değil sinyaldir.
 
 ---
 
+## Komut referansı
+
+| Seçenek | Açıklama |
+|:--|:--|
+| `-u, --url URL` | Hedef URL; `*` tek injection noktasını işaretler. |
+| `--data BODY` | Form-encoded POST gövdesi; `*` tek alanı işaretler. |
+| `--method METHOD` | HTTP metodunu zorla. |
+| `--crawl` | Aynı hosttaki linkleri ve formları keşfet. |
+| `--crawl-depth N` | Crawl link derinliği, `0`–`4` (varsayılan: 2). |
+| `--crawl-pages N` | En fazla HTML sayfası, `1`–`50` (varsayılan: 12). |
+| `--cookie VALUE` | Cookie header'ı. |
+| `--header "Name: value"` | Ek header; tekrarlanabilir. |
+| `--auth USER:PASS` | HTTP Basic kimlik doğrulaması. |
+| `--bearer TOKEN` | Bearer token kimlik doğrulaması. |
+| `--user-agent VALUE` | Özel User-Agent. |
+| `--technique EBT` | `E` error, `B` boolean, `T` time (varsayılan: `EB`). |
+| `--threads N` | Paralel parametre, `1`–`32` (varsayılan: 6). |
+| `--rate N` | Saniyedeki global istek, `1`–`200` (varsayılan: 25). |
+| `--delay SECONDS` | İstekler arasında sabit gecikme, `0`–`5`. |
+| `--jitter SECONDS` | Ek rastgele gecikme, `0`–`5`. |
+| `--timeout SECONDS` | İstek timeout'u, `1`–`60` (varsayılan: 10). |
+| `--max-requests N` | Sert istek bütçesi, `10`–`5000` (varsayılan: 800). |
+| `--time-sec SECONDS` | Time-based probe gecikmesi (varsayılan: 2). |
+| `--turbo` | Loopback'e özel: 16 worker, 100 istek/sn. |
+| `--proxy URL` | HTTP proxy, isteğe bağlı `http://user:pass@host:port`. |
+| `--insecure` | TLS sertifika doğrulamasını kapat. |
+| `--authorized` | Uzak hedef için yazılı izni onayla. |
+| `--allow-host HOST` | Uzak host allowlist'i; tekrarlanabilir, wildcard destekler. |
+| `--min-confidence LEVEL` | `LOW`, `MEDIUM` veya `HIGH` (varsayılan: `LOW`). |
+| `--json PATH` | JSON kanıtı yaz. |
+| `--csv PATH` | CSV bulguları yaz. |
+| `--md PATH` | Markdown raporu yaz. |
+| `--sarif PATH` | SARIF 2.1.0 logu yaz. |
+| `--quiet` | Banner ve ilerleme çıktısını bastır. |
+| `--no-color` | ANSI rengini kapat. |
+| `--batch` | Prompt açma; `--url` zorunlu. |
+| `--version` | Sürümü yazdır ve çık. |
+
+---
+
 ## Çıktılar
 
 | Format | Bayrak | Ne için? |
@@ -327,6 +418,7 @@ STYX-VEIN yalnızca **yetkili** testler için tasarlandı.
 - `--allow-host` tam host adlarını ve `*.staging.example.test` gibi
   wildcard'ları kabul eder.
 - `--turbo` loopback dışında reddedilir.
+- `--crawl` başlangıç host ve portunda kalır, yıkıcı görünen yolları atlar.
 - Yük testi veya hizmet engelleme özelliği yoktur.
 
 > ⚖️ Yazılı izin olmadan bir sistemi test etmek yasa dışı olabilir. Yetki
@@ -347,6 +439,8 @@ dosyasına bakın.
 - **Bir kez yeniden deneme** yalnızca güvenli metotlarda, kapanmış boş
   keep-alive soketinde yapılır.
 - **Baseline** üç kez örneklenir; time-based kontrol iki yavaş yanıt ister.
+- **Crawl** sayfa, derinlik, hedef sayısı ve ortak istek bütçesiyle sınırlıdır;
+  crawl istekleri de toplam istek sayısına dahildir.
 
 Bu sınırlar taramaları laboratuvar ve staging sistemleri için öngörülebilir
 tutar. Bilinçli olarak yükseltin, kazara değil.
@@ -359,6 +453,7 @@ tutar. Bilinçli olarak yükseltin, kazara değil.
 STYX-VEIN/
 ├── styx_vein/
 │   ├── cli.py          # argümanlar, interaktif mod, çıktı bağlantıları
+│   ├── crawl.py        # sınırlı same-origin crawl ve form keşfi
 │   ├── engine.py       # hedef ayrıştırma, kapsam koruması, tarama motoru
 │   ├── http.py         # keep-alive istemci ve proxy desteği
 │   ├── payloads.py     # küçük tespit probe'ları ve hata imzaları
@@ -383,8 +478,9 @@ $ python3 -m unittest discover -s tests -v
 
 Test paketi gerçek bir loopback sunucusu başlatır; error, boolean ve time
 tespitini, POST gövdelerini, `*` işaretlerini, parametreli güvenli endpoint'i,
-proxy yönlendirmesini, istek bütçesini, kapsam kurallarını, rapor formatlarını
-ve CLI hatalarını kapsar.
+crawl keşfini, form taramasını, Basic auth'u, proxy yönlendirmesini, istek
+bütçesini, kapsam kurallarını, rapor formatlarını, çoklu hedef raporlarını ve
+CLI hatalarını kapsar.
 
 CI aynı paketi Python 3.11, 3.12 ve 3.13 üzerinde çalıştırır.
 
@@ -394,8 +490,9 @@ CI aynı paketi Python 3.11, 3.12 ve 3.13 üzerinde çalıştırır.
 
 - Bu bir **sqlmap değildir**. Veri dökmez, dosya okumaz/yazmaz, shell açmaz,
   yetki yükseltmez veya WAF bypass otomasyonu yapmaz.
-- Site crawl etmez, endpoint keşfetmez; hedefi ve parametreleri siz verirsiniz.
-- Şu anda HTML formlarını otomatik ayrıştırmaz.
+- Crawler yalnızca statik HTML okur; JavaScript ile oluşturulan linkler, SPA'lar
+  ve istemci tarafı rotalar keşfedilmez.
+- JavaScript ile gönderilen formları göndermez veya CAPTCHA'ları aşmaz.
 - Bulgular çalışma zamanı davranışına bağlıdır. Özel hata sayfaları, cache,
   WAF'ler ve çok dinamik içerik yanlış pozitif/negatif üretebilir.
 - Hiçbir tarayıcı kusursuz değildir. Bulguları manuel doğrulama için ipucu

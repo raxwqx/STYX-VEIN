@@ -132,25 +132,47 @@ def box(title: str, lines: list[str], code: str = CYAN) -> None:
     out(c("╰" + "─" * (width - 2) + "╯", code))
 
 
-def findings(findings: list) -> None:
+def _target_label(url: str) -> str:
+    """Show path and query so several targets fit in one table."""
+    raw = str(url).split("://", 1)[-1]
+    slash = raw.find("/")
+    if slash >= 0:
+        return raw[slash:]
+    return raw
+
+
+def findings(findings: list, show_target: bool = False) -> None:
     if not findings:
         return
     width = terminal_width()
     inner = width - 4
-    headers = ("PARAM", "TECH", "CONF", "EVIDENCE")
-    widths = (18, 9, 8, inner - 39)
-    header = " ".join(h.ljust(w) for h, w in zip(headers, widths))
+    if show_target:
+        headers = ("TARGET", "PARAM", "TECH", "CONF", "EVIDENCE")
+        target_width = min(24, max(10, inner // 3))
+        param_width = min(14, max(8, inner // 5))
+        widths = (
+            target_width,
+            param_width,
+            8,
+            6,
+            max(10, inner - target_width - param_width - 18),
+        )
+    else:
+        headers = ("PARAM", "TECH", "CONF", "EVIDENCE")
+        widths = (18, 9, 8, inner - 39)
+    header = " ".join(fit(head, column).rstrip() for head, column in zip(headers, widths))
     lines = [c(fit(header, inner), BOLD), "─" * inner]
     for finding in findings:
         evidence = " ".join(str(finding.evidence).split())
-        row = " ".join(
-            (
-                str(finding.parameter).ljust(widths[0]),
-                str(finding.technique).ljust(widths[1]),
-                str(finding.confidence).ljust(widths[2]),
-                evidence,
-            )
-        )
+        cells = [
+            str(finding.parameter),
+            str(finding.technique),
+            str(finding.confidence),
+            evidence,
+        ]
+        if show_target:
+            cells.insert(0, _target_label(finding.target))
+        row = " ".join(fit(cell, column) for cell, column in zip(cells, widths))
         colour = RED if finding.confidence == "HIGH" else YELLOW
         lines.append(c(fit(row, inner), colour))
     box("FINDINGS", lines)
