@@ -343,8 +343,9 @@ class Scanner:
         max_requests: int = 800,
         time_sec: float = 2.0,
         verify: bool = True,
-        user_agent: str = "STYX-VEIN/0.1",
+        user_agent: str = "STYX-VEIN/0.2",
         scope: str = "loopback only",
+        proxy: str | None = None,
         on_point_done=None,
     ) -> None:
         self.target = target
@@ -360,6 +361,7 @@ class Scanner:
         self.verify = bool(verify)
         self.user_agent = user_agent
         self.scope = scope
+        self.proxy = proxy
         self.on_point_done = on_point_done
 
         self.baseline_text = ""
@@ -374,6 +376,7 @@ class Scanner:
             timeout=self.timeout,
             verify=self.verify,
             user_agent=self.user_agent,
+            proxy=self.proxy,
         )
 
     def _request_raw(

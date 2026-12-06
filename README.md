@@ -1,12 +1,19 @@
 # STYX-VEIN
 
-[![tests](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml/badge.svg)](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml)
+[![Tests](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml/badge.svg)](https://github.com/raxwqx/STYX-VEIN/actions/workflows/tests.yml)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?style=flat-square&logo=python&logoColor=white)](#requirements)
+[![License](https://img.shields.io/github/license/raxwqx/STYX-VEIN?style=flat-square&color=blue)](LICENSE)
+[![Runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-2ea043?style=flat-square)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-555?style=flat-square)](#requirements)
+[![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-6f42c1?style=flat-square)](#outputs)
+[![Scope](https://img.shields.io/badge/scope-authorized%20targets%20only-critical?style=flat-square)](#scope-and-authorization)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](#contributing)
+[![GitHub stars](https://img.shields.io/github/stars/raxwqx/STYX-VEIN?style=flat-square&color=e3b341)](https://github.com/raxwqx/STYX-VEIN/stargazers)
 
-**Yetkili SQL injection tespiti için hızlı terminal aracı.**
+**English** · [Türkçe](README.tr.md)
 
-STYX-VEIN, bir URL'deki query/path veya form POST alanlarını error-, boolean-
-ve time-based probe'larla test eder. Amaç **tespit**, exploit değil. Veri
-çekmez, dosya okumaz, shell açmaz, hedefte kalıcı değişiklik yapmaz.
+> Fast, dependency-free SQL injection **detection** for the terminal.
+> Built for authorized security testing, lab work and CI checks.
 
 ```text
 ███████╗████████╗██╗   ██╗██╗  ██╗    ██╗   ██╗███████╗██╗███╗   ██╗
@@ -16,55 +23,116 @@ ve time-based probe'larla test eder. Amaç **tespit**, exploit değil. Veri
 ███████║   ██║      ██║   ██╔╝ ██╗     ╚████╔╝ ███████╗██║██║ ╚████║
 ╚══════╝   ╚═╝      ╚═╝   ╚═╝  ╚═╝      ╚═══╝  ╚══════╝╚═╝╚═╝  ╚═══╝
   STYX-VEIN  //  authorized SQL injection detection
+  loopback-first  ·  detection only  ·  no exploitation
 ```
 
-> **Sadece yetkin olan sistemlerde kullan.** Bir hedefe test yapmadan önce
-> yazılı izin al. Loopback dışındaki hedefler `--authorized` ve
-> `--allow-host` olmadan reddedilir.
+STYX-VEIN probes URL parameters, marked injection points and form bodies with
+**error-based**, **boolean-based** and optional **time-based** tests. It reports
+evidence and exits with a CI-friendly code. It does **not** extract data, read
+or write files, run OS commands, escalate privileges or modify the target.
 
-## Neler var?
+---
 
-- **Hata tabanlı tespit:** SQLite, MySQL, PostgreSQL, MSSQL ve Oracle hata
-  imzalarını baseline ile karşılaştırır.
-- **Boolean tabanlı tespit:** true/false payload çiftlerinin baseline'a
-  benzerliğini ölçer; tek bir şüpheli yanıtı raporlamaz.
-- **Time tabanlı tespit:** `SLEEP`/`pg_sleep`/`WAITFOR` probe'larını iki kez
-  çalıştırır ve baseline süresiyle karşılaştırır.
-- **Hızlı:** ThreadPool + keep-alive HTTP + global rate limiter. `--turbo`
-  loopback için 16 worker / 100 req/s açar.
-- **Kolay arayüz:** Argüman yoksa interaktif `URL>` istemi.
-- **Scope koruması:** Loopback varsayılan; uzak hedef için açık izin.
-- **Kanıt:** JSON ve CSV çıktısı; terminalde renkli bulgu tablosu.
-- **Sınırlı:** `--max-requests` sert istek bütçesi; varsayılan 800.
+## Contents
 
-## DDoS / load test yok
+- [Why STYX-VEIN](#why-styx-vein)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [Detection techniques](#detection-techniques)
+- [Outputs](#outputs)
+- [Scope and authorization](#scope-and-authorization)
+- [Performance and limits](#performance-and-limits)
+- [Project layout](#project-layout)
+- [Testing](#testing)
+- [Limitations](#limitations)
+- [Contributing](#contributing)
+- [License](#license)
 
-Bu araç **DDoS, DoS veya toplu yük testi yapmaz**. "Legal DDoS" diye bir şey
-yoktur: yetkili olsa bile hedefi bunaltmaya yönelik trafik üretimi ayrı bir
-kötüye kullanım riskidir. STYX-VEIN yalnızca sınırlı sayıda teşhis isteği
-gönderir. `--turbo` bile sadece loopback'te çalışır ve `--max-requests` ile
-sınırlıdır.
+---
 
-## Kurulum
+## Why STYX-VEIN
 
-Python 3.11+ ve standart kütüphane yeterli; çalışma zamanı bağımlılığı yok.
+Most SQL injection scanners are either heavy frameworks or black boxes. STYX-VEIN
+is deliberately small:
+
+- **One command, one target.** Paste a URL, get a clear answer.
+- **Standard library only.** No pip dependencies, no service, no database.
+- **Conservative detection.** A hit needs repeatable evidence, not one weird
+  response.
+- **Safe by default.** Loopback is the default scope; remote targets need two
+  explicit flags.
+- **Readable evidence.** Human terminal output plus JSON, CSV, Markdown and
+  SARIF for automation.
+
+---
+
+## Features
+
+| Feature | Description |
+|:--|:--|
+| **Three detection engines** | Error signatures for SQLite, MySQL, PostgreSQL, MSSQL and Oracle; boolean response diffing; optional time delays. |
+| **Fast local scans** | Keep-alive HTTP, thread pool, shared rate limiter and the loopback-only `--turbo` preset. |
+| **Flexible targets** | Query strings, `*`-marked path/query points, form-encoded POST bodies and custom methods. |
+| **Scope guard** | Loopback allowed by default; non-loopback targets require `--authorized` **and** a matching `--allow-host`. |
+| **Four report formats** | JSON evidence, CSV rows, a Markdown report and SARIF 2.1.0 for CI dashboards. |
+| **Confidence filter** | Report only `LOW`, `MEDIUM` or `HIGH` confidence signals with `--min-confidence`. |
+| **HTTP proxy support** | Route probes through Burp, ZAP or another intercepting proxy with `--proxy`. |
+| **TLS controls** | Custom User-Agent, extra headers, cookies and `--insecure` for lab certificates. |
+| **27 tests** | Real end-to-end tests against a bundled vulnerable lab server. |
+
+---
+
+## Requirements
+
+- **Python 3.11+**
+- Linux, macOS or Windows
+- No runtime dependencies
+- No build tools needed for the source checkout
+
+---
+
+## Installation
+
+### Option 1 — pipx (recommended for CLI use)
 
 ```console
-$ cd styx-vein
-$ python3 -m venv .venv && . .venv/bin/activate
+$ pipx install git+https://github.com/raxwqx/STYX-VEIN.git
+$ styx-vein --version
+STYX-VEIN 0.2.0
+```
+
+### Option 2 — pip in a virtual environment
+
+```console
+$ git clone https://github.com/raxwqx/STYX-VEIN.git
+$ cd STYX-VEIN
+$ python3 -m venv .venv
+$ . .venv/bin/activate          # Windows: .venv\Scripts\activate
 $ pip install -e .
 $ styx-vein --version
 ```
 
-Kurulum yapmadan:
+### Option 3 — run without installing
 
 ```console
+$ git clone https://github.com/raxwqx/STYX-VEIN.git
+$ cd STYX-VEIN
 $ python3 -m styx_vein --version
+# or
+$ ./styx-vein --version
 ```
 
-## Hızlı başlangıç (yerel demo)
+---
 
-Bir terminalde kasıtlı olarak zafiyetli demo lab'ı başlat:
+## Quick start
+
+The repository ships with an **intentionally vulnerable local lab**. It binds
+to loopback only and must never be deployed.
+
+Terminal 1 — start the lab:
 
 ```console
 $ python3 demo/vulnerable_server.py
@@ -73,15 +141,49 @@ STYX-VEIN demo lab — intentionally vulnerable, loopback only
   http://127.0.0.1:8799/safe?id=1
   http://127.0.0.1:8799/time?id=1
   POST /login  username=admin&password=x
+Press Ctrl+C to stop.
 ```
 
-Başka bir terminalde tara:
+Terminal 2 — scan it:
 
 ```console
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1"
 ```
 
-Argüman vermeden interaktif mod:
+Example result:
+
+```text
+[*] target   http://127.0.0.1:8799/product?id=1
+[*] points   id (query)
+[*] mode     error + boolean · 6 workers · 25 req/s · budget 800
+[*] scope    loopback only (127.0.0.1)
+──────────────────────────────────────────────────────────────
+[+] id: 4 req · 0.01s · 1 finding(s)
+╭────────────────────────────────────────────────────────────╮
+│ FINDINGS                                                   │
+├────────────────────────────────────────────────────────────┤
+│ PARAM   TECH    CONF   EVIDENCE                            │
+│ id      error   HIGH   sqlite error signature ...          │
+╰────────────────────────────────────────────────────────────╯
+
+[*] 4 requests in 0.14s
+[+] 1 finding(s) recorded
+```
+
+Run the safe endpoint to see a clean result:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/safe?id=1" --technique EB
+[*] no findings
+```
+
+---
+
+## Usage
+
+### Interactive mode
+
+No arguments? STYX-VEIN asks for the essentials:
 
 ```console
 $ styx-vein
@@ -91,82 +193,232 @@ techniques [E]rror/[B]oolean/[T]ime (default EB)>
 turbo mode for loopback? [y/N]> y
 ```
 
-## Örnekler
+### Common commands
 
 ```console
-# sadece hata tabanlı, hızlı
+# Error-based only — fastest
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --technique E
 
-# boolean + time
-$ styx-vein -u "http://127.0.0.1:8799/product?id=1" --technique BT --time-sec 2
+# Boolean + time-based, 3-second delay
+$ styx-vein -u "http://127.0.0.1:8799/product?id=1" --technique BT --time-sec 3
 
-# işaretli injection noktası
+# Mark the exact injection point
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1*" --technique EB
 
-# form POST
-$ styx-vein -u "http://127.0.0.1:8799/login" --data "username=admin&password=x"
+# POST form
+$ styx-vein -u "http://127.0.0.1:8799/login" \
+            --data "username=admin&password=x"
 
-# hızlı loopback taraması + JSON/CSV kanıtı
+# Authenticated request
+$ styx-vein -u "http://127.0.0.1:8799/product?id=1" \
+            --cookie "session=abc123" \
+            --header "X-Lab: styx"
+
+# Fast local scan with every report format
 $ styx-vein -u "http://127.0.0.1:8799/product?id=1" --turbo \
-            --json reports/vein.json --csv reports/vein.csv
+            --json out/vein.json --csv out/vein.csv \
+            --md out/vein.md --sarif out/vein.sarif
 
-# güvenli endpoint: bulgu çıkmamalı
-$ styx-vein -u "http://127.0.0.1:8799/safe?id=1" --technique EB
+# High-confidence findings only
+$ styx-vein -u "http://127.0.0.1:8799/product?id=1" --min-confidence HIGH
+```
 
-# yetkili uzak hedef (iki bayrak birlikte gerekir)
+### Through an intercepting proxy
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/product?id=1" \
+            --proxy http://127.0.0.1:8080
+```
+
+Proxy credentials can be embedded:
+
+```console
+$ styx-vein -u "http://127.0.0.1:8799/product?id=1" \
+            --proxy http://user:pass@127.0.0.1:8080
+```
+
+Credentials are masked in terminal output. The proxy receives the same bounded
+number of probes as a direct scan.
+
+### Authorized remote target
+
+Both flags are required, and the host must match exactly or via a wildcard:
+
+```console
 $ styx-vein -u "https://staging.example.test/item?id=1" \
             --authorized --allow-host staging.example.test
 ```
 
-## Çıktı ve çıkış kodları
+### Speed presets
 
-- Bulgu varsa `1`, bulgu yoksa `0`, kullanım/scope hatasında `2`.
-- `--json` ve `--csv` ile kanıt yazılır.
-- Her bulgu bir **sinyal**dir; tam exploit kanıtı değildir.
-- Dinamik sayfalar, WAF'ler ve uygulama hataları yanlış pozitif/negatif
-  üretebilir. Bu yüzden boolean testi birden fazla çift ister ve time testi
-  iki kez gecikme görmeden raporlamaz.
+| Preset | Workers | Rate | Scope |
+|:--|--:|--:|:--|
+| default | 6 | 25 req/s | any allowed target |
+| `--turbo` | 16 | 100 req/s | **loopback only** |
+| manual | `--threads` | `--rate` | any allowed target |
 
-## Seçenekler
+`--threads` and `--rate` are hard-capped at 32 and 200 req/s. `--max-requests`
+sets a hard request budget for the whole scan (default: 800).
 
-| Seçenek | Açıklama |
-|:--|:--|
-| `-u, --url` | Hedef URL; `*` ile tek nokta işaretlenir |
-| `--data` | `application/x-www-form-urlencoded` POST gövdesi |
-| `--method` | HTTP metodunu zorla |
-| `--cookie`, `--header` | Ek header'lar |
-| `--technique EBT` | `E` error, `B` boolean, `T` time (varsayılan `EB`) |
-| `--threads` | Paralel parametre sayısı (1-32) |
-| `--rate` | Global istek/sn (1-200) |
-| `--timeout` | İstek timeout'u |
-| `--max-requests` | Sert istek bütçesi (10-5000) |
-| `--time-sec` | Time probe gecikmesi |
-| `--turbo` | Loopback için 16 worker / 100 req/s |
-| `--insecure` | TLS doğrulamasını kapat |
-| `--authorized` | Uzak hedef için yazılı izin onayı |
-| `--allow-host` | Uzak hedef allowlist'i (wildcard destekler) |
-| `--json`, `--csv` | Kanıt dosyaları |
-| `--quiet`, `--no-color` | Sade çıktı |
-| `--batch` | Prompt açma |
+---
 
-## Testler
+## Detection techniques
+
+| Flag | Technique | What it does | Confidence |
+|:--|:--|:--|:--|
+| `E` | Error-based | Sends quote/paren probes and looks for DB error signatures that were absent from the baseline. | `HIGH` |
+| `B` | Boolean-based | Compares true/false payload pairs against the baseline using response similarity and length. Requires repeatable difference. | `MEDIUM`–`HIGH` |
+| `T` | Time-based | Runs DB-specific delay payloads twice and compares response time with the baseline median. | `HIGH` |
+
+Techniques run in order per parameter. Once a parameter produces a finding, the
+remaining techniques are skipped for that parameter. Use `--technique EB`,
+`--technique BT` or `--technique EBT` to choose.
+
+<details>
+<summary><strong>How the boolean check avoids false positives</strong></summary>
+
+<br>
+
+For each payload pair, STYX-VEIN records the similarity of the *true* response
+to the baseline, the similarity of the *false* response to the baseline, and the
+similarity between the two responses.
+
+A pair counts as strong only when the true response stays very close to the
+baseline, the false response clearly diverges, and the difference is consistent.
+The parameter is reported only when at least one strong pair exists, and a
+single marginal pair is discarded. Dynamic pages and WAFs can still cause false
+positives or false negatives; findings are signals, not proof.
+
+</details>
+
+---
+
+## Outputs
+
+| Format | Flag | Best for |
+|:--|:--|:--|
+| Terminal | default | Interactive triage |
+| JSON | `--json PATH` | Full evidence, automation |
+| CSV | `--csv PATH` | Spreadsheets, ticketing |
+| Markdown | `--md PATH` | Reports, pull requests, notes |
+| SARIF | `--sarif PATH` | GitHub code scanning, CI dashboards |
+
+Exit codes:
+
+| Code | Meaning |
+|--:|:--|
+| `0` | Scan completed, no findings |
+| `1` | Scan completed, at least one finding |
+| `2` | Usage, scope, target or baseline error |
+| `130` | Interrupted with `Ctrl+C` |
+
+Every finding includes the parameter, location, technique, confidence, payload,
+evidence, and DBMS when known. Reports contain the target URL; review them
+before sharing.
+
+---
+
+## Scope and authorization
+
+STYX-VEIN is built for **authorized** testing only.
+
+- `localhost`, `127.0.0.1` and `::1` are allowed without extra flags.
+- Any other host is refused unless **both** `--authorized` and a matching
+  `--allow-host` are present.
+- `--allow-host` accepts exact hosts and shell-style wildcards such as
+  `*.staging.example.test`.
+- `--turbo` is refused for non-loopback targets.
+- There are no load-testing or denial-of-service features.
+
+> ⚖️ Testing a system without written permission may be illegal. You are
+> responsible for staying inside your authorization scope.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and responsible-use
+guidance.
+
+---
+
+## Performance and limits
+
+- **Keep-alive connections** reuse one socket per worker.
+- **Thread pool** scans independent parameters in parallel.
+- **Global rate limiter** applies across all workers, not per worker.
+- **Request budget** stops the scan cleanly when exhausted.
+- **Response cap** is 1 MB per response; redirects are not followed.
+- **One retry** on a closed idle keep-alive socket for safe methods.
+- **Baseline** is sampled three times; time-based checks require two slow
+  responses.
+
+These limits keep scans predictable for labs and staging systems. Raise them
+deliberately, not accidentally.
+
+---
+
+## Project layout
+
+```text
+STYX-VEIN/
+├── styx_vein/
+│   ├── cli.py          # arguments, interactive mode, output wiring
+│   ├── engine.py       # target parsing, scope guard, scan engine
+│   ├── http.py         # keep-alive client and proxy support
+│   ├── payloads.py     # small detection probes and error signatures
+│   ├── report.py       # JSON, CSV, Markdown and SARIF writers
+│   └── ui.py           # banner, colours, progress and findings table
+├── demo/
+│   └── vulnerable_server.py   # intentionally vulnerable loopback lab
+├── tests/
+│   └── test_styx_vein.py      # end-to-end and unit tests
+├── .github/workflows/tests.yml
+├── pyproject.toml
+└── README.md
+```
+
+---
+
+## Testing
 
 ```console
 $ python3 -m unittest discover -s tests -v
 ```
 
-Testler gerçek demo sunucusuna karşı çalışır: error, boolean, time, POST,
-marker, güvenli endpoint, scope, bütçe ve rapor çıktısı.
+The suite starts a real loopback server and covers error, boolean and time
+detection, POST bodies, `*` markers, a parameterized safe endpoint, proxy
+routing, the request budget, scope rules, report formats, and CLI errors.
 
-## Sınırlar
+Continuous integration runs the same suite on Python 3.11, 3.12 and 3.13.
 
-- Bu bir **sqlmap değildir**; veri dökümü, dosya okuma/yazma, OS komutu,
-  privilege escalation veya WAF bypass otomasyonu yoktur.
-- Tüm payload'lar küçük ve genel teşhis probe'larıdır.
-- Sonuçlar hedefin o anki davranışına bağlıdır; hiçbir tarayıcı kusursuz
-  değildir.
-- Raporlar hedef URL'sini içerir; paylaşmadan önce gözden geçir.
+---
 
-## Lisans
+## Limitations
 
-MIT.
+- This is **not sqlmap**. It does not dump data, read or write files, open
+  shells, escalate privileges, or automate WAF bypass.
+- It does not crawl a site or discover endpoints; you supply the target and
+  parameters.
+- It does not currently parse HTML forms automatically.
+- Findings depend on runtime behaviour. Custom error pages, caching, WAFs and
+  highly dynamic content can cause false positives or false negatives.
+- No scanner is perfect. Treat findings as leads for manual verification.
+- The demo server is intentionally insecure and loopback-only. Do not deploy it.
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Please:
+
+1. Keep the project dependency-free unless there is a strong reason.
+2. Add or update tests for behaviour changes.
+3. Run `python3 -m unittest discover -s tests -v` before opening a PR.
+4. Keep detection conservative; do not add data-extraction or exploitation
+   features.
+
+For security issues in STYX-VEIN itself, use GitHub's private vulnerability
+reporting instead of a public issue.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 raxwqx

@@ -6,6 +6,7 @@ a redirect is evidence, not something a detector should silently walk past.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import re
 import socket
@@ -13,7 +14,7 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 MAX_BODY = 1_000_000
 _CHARSET = re.compile(r"charset\s*=\s*[\"']?([^;\"'\s]+)", re.IGNORECASE)
@@ -56,6 +57,20 @@ def _host_header(host: str, port: int, default_port: int) -> str:
     return shown
 
 
+def _parse_proxy(proxy: str) -> tuple[str, int, str | None]:
+    """Return ``(host, port, proxy_authorization)`` for an HTTP proxy URL."""
+    parts = urlsplit(proxy)
+    if parts.scheme != "http" or not parts.hostname:
+        raise ValueError("proxy must be an http://[user:pass@]host:port URL")
+    port = parts.port or 8080
+    auth: str | None = None
+    if parts.username is not None:
+        credentials = f"{unquote(parts.username)}:{unquote(parts.password or '')}"
+        token = base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+        auth = f"Basic {token}"
+    return parts.hostname, port, auth
+
+
 class HttpSession:
     """A per-thread keep-alive session.
 
@@ -69,7 +84,8 @@ class HttpSession:
         base_url: str,
         timeout: float = 10.0,
         verify: bool = True,
-        user_agent: str = "STYX-VEIN/0.1",
+        user_agent: str = "STYX-VEIN/0.2",
+        proxy: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -85,12 +101,34 @@ class HttpSession:
         self._conn: http.client.HTTPConnection | None = None
         self._lock = threading.Lock()
 
+        self._proxy: tuple[str, int, str | None] | None = None
+        if proxy:
+            self._proxy = _parse_proxy(proxy)
+
     def _connect(self) -> http.client.HTTPConnection:
+        context: ssl.SSLContext | None = None
         if self.scheme == "https":
             context = ssl.create_default_context()
             if not self.verify:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
+
+        if self._proxy is not None:
+            proxy_host, proxy_port, proxy_auth = self._proxy
+            if self.scheme == "https":
+                assert context is not None
+                conn = http.client.HTTPSConnection(
+                    proxy_host, proxy_port, timeout=self.timeout, context=context
+                )
+                tunnel_headers = {"Proxy-Authorization": proxy_auth} if proxy_auth else {}
+                conn.set_tunnel(self.host, self.port, headers=tunnel_headers)
+                return conn
+            return http.client.HTTPConnection(
+                proxy_host, proxy_port, timeout=self.timeout
+            )
+
+        if self.scheme == "https":
+            assert context is not None
             return http.client.HTTPSConnection(
                 self.host, self.port, timeout=self.timeout, context=context
             )
@@ -118,6 +156,13 @@ class HttpSession:
         headers.setdefault("Connection", "keep-alive")
         if body is not None:
             headers.setdefault("Content-Length", str(len(body)))
+
+        if self._proxy is not None and self.scheme == "http":
+            # A plain HTTP proxy expects the absolute-form request target.
+            if not target.startswith("http://") and not target.startswith("https://"):
+                target = f"http://{self._host_header}{target}"
+            if self._proxy[2]:
+                headers.setdefault("Proxy-Authorization", self._proxy[2])
 
         last_error = "request failed"
         retryable = method.upper() in {"GET", "HEAD", "OPTIONS"}

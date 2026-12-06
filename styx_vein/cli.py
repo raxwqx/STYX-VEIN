@@ -5,17 +5,19 @@ from __future__ import annotations
 import argparse
 import sys
 import traceback
+from urllib.parse import urlsplit
 
 from . import __version__
 from . import ui
 from .engine import Scanner, ScopeError, ScanError, Target, check_scope
-from .report import write_csv, write_json
+from .report import write_csv, write_json, write_markdown, write_sarif
 
 TECHNIQUE_NAMES = {
     "E": "error",
     "B": "boolean",
     "T": "time",
 }
+CONFIDENCE_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
 
 def _parse_headers(values: list[str] | None) -> dict[str, str]:
@@ -33,6 +35,16 @@ def _parse_headers(values: list[str] | None) -> dict[str, str]:
 
 def _technique_text(techniques: str) -> str:
     return " + ".join(TECHNIQUE_NAMES[letter] for letter in techniques)
+
+
+def _mask_proxy(proxy: str) -> str:
+    parts = urlsplit(proxy)
+    if parts.username is None:
+        return proxy
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return f"http://***@{host}"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,14 +70,19 @@ examples:
   # fast local scan + JSON evidence
   styx-vein -u "http://127.0.0.1:8799/product?id=1" --turbo --json out.json
 
-  # authorized remote host (both flags are required)
+  # authorized remote host through an intercepting proxy
   styx-vein -u "https://staging.example.test/item?id=1" \
-            --authorized --allow-host staging.example.test
+            --authorized --allow-host staging.example.test \
+            --proxy http://127.0.0.1:8080
+
+  # CI-friendly outputs
+  styx-vein -u "http://127.0.0.1:8799/product?id=1" \
+            --sarif out.sarif --md report.md --json out.json
 
 safety:
   Loopback targets need no extra flags. Anything else is refused unless you
-  pass --authorized and a matching --allow-host. The tool never performs
-  denial-of-service or load testing.
+  pass --authorized and a matching --allow-host. The tool sends a bounded
+  number of diagnostic requests and has no load-testing features.
 """,
     )
     parser.add_argument("-u", "--url", help="Target URL; use * to mark one point.")
@@ -99,7 +116,18 @@ safety:
         help="Loopback-only preset: 16 workers and 100 req/s.",
     )
     parser.add_argument("--insecure", action="store_true", help="Do not verify TLS certificates.")
-    parser.add_argument("--user-agent", default="STYX-VEIN/0.1 (authorized testing)", help="User-Agent header.")
+    parser.add_argument(
+        "--proxy",
+        metavar="URL",
+        help="HTTP proxy for requests, e.g. http://127.0.0.1:8080 or http://user:pass@host:port.",
+    )
+    parser.add_argument(
+        "--min-confidence",
+        choices=("LOW", "MEDIUM", "HIGH"),
+        default="LOW",
+        help="Only report findings at or above this confidence (default: LOW).",
+    )
+    parser.add_argument("--user-agent", default=f"STYX-VEIN/{__version__} (authorized testing)", help="User-Agent header.")
     parser.add_argument(
         "--authorized",
         action="store_true",
@@ -114,6 +142,8 @@ safety:
     )
     parser.add_argument("--json", dest="json_path", help="Write JSON evidence to this path.")
     parser.add_argument("--csv", dest="csv_path", help="Write CSV findings to this path.")
+    parser.add_argument("--md", dest="md_path", help="Write a Markdown report to this path.")
+    parser.add_argument("--sarif", dest="sarif_path", help="Write a SARIF 2.1.0 log to this path.")
     parser.add_argument("--quiet", action="store_true", help="Suppress the banner and progress lines.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colour.")
     parser.add_argument("--batch", action="store_true", help="Never prompt; --url is required.")
@@ -182,6 +212,10 @@ def _validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None
         parser.error("--time-sec must be between 0.1 and 10 seconds")
     if args.method and (not args.method.strip() or any(ch.isspace() for ch in args.method)):
         parser.error("--method must be a single HTTP method token")
+    if args.proxy:
+        parts = urlsplit(args.proxy)
+        if parts.scheme != "http" or not parts.hostname:
+            parser.error("--proxy must be an http://[user:pass@]host:port URL")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{args.rate:g} req/s · budget {args.max_requests}"
         )
         ui.info(f"scope    {scope}")
+        if args.proxy:
+            ui.info(f"proxy    {_mask_proxy(args.proxy)}")
+        ui.info(f"filter   confidence >= {args.min_confidence}")
         if args.turbo:
             ui.warn("turbo preset enabled (loopback only)")
         ui.rule()
@@ -241,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         verify=not args.insecure,
         user_agent=args.user_agent,
         scope=scope,
+        proxy=args.proxy,
         on_point_done=on_point_done,
     )
 
@@ -257,6 +295,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.debug:
             traceback.print_exc()
         return 2
+
+    threshold = CONFIDENCE_RANK[args.min_confidence]
+    result.findings = [
+        finding
+        for finding in result.findings
+        if CONFIDENCE_RANK.get(finding.confidence.upper(), 0) >= threshold
+    ]
 
     if args.quiet:
         for finding in result.findings:
@@ -279,6 +324,14 @@ def main(argv: list[str] | None = None) -> int:
         path = write_csv(result, args.csv_path)
         if not args.quiet:
             ui.ok(f"CSV evidence: {path}")
+    if args.md_path:
+        path = write_markdown(result, args.md_path)
+        if not args.quiet:
+            ui.ok(f"Markdown report: {path}")
+    if args.sarif_path:
+        path = write_sarif(result, args.sarif_path)
+        if not args.quiet:
+            ui.ok(f"SARIF log: {path}")
 
     return 1 if result.findings else 0
 

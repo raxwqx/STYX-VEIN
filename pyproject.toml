@@ -4,18 +4,46 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "styx-vein"
-version = "0.1.0"
-description = "Authorized SQL injection detection with a fast terminal interface"
+version = "0.2.0"
+description = "Fast, dependency-free SQL injection detection for the terminal"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "raxwqx" }]
-keywords = ["security", "sql-injection", "scanner", "terminal", "authorized-testing"]
+keywords = [
+  "security",
+  "sql-injection",
+  "scanner",
+  "terminal",
+  "cli",
+  "sarif",
+  "authorized-testing",
+  "penetration-testing",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+]
 dependencies = []
 
 [project.scripts]
 styx-vein = "styx_vein.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/raxwqx/STYX-VEIN"
+Repository = "https://github.com/raxwqx/STYX-VEIN"
+Issues = "https://github.com/raxwqx/STYX-VEIN/issues"
+Changelog = "https://github.com/raxwqx/STYX-VEIN/blob/main/CHANGELOG.md"
+Security = "https://github.com/raxwqx/STYX-VEIN/security/policy"
 
 [tool.setuptools.packages.find]
 include = ["styx_vein*"]

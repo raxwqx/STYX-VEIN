@@ -1,9 +1,12 @@
 import csv
+import http.client
 import json
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from demo.vulnerable_server import make_server
 from styx_vein import __version__, ui
@@ -16,7 +19,34 @@ from styx_vein.engine import (
     Target,
     check_scope,
 )
-from styx_vein.report import write_csv, write_json
+from styx_vein.report import write_csv, write_json, write_markdown, write_sarif
+
+
+class _ProxyHandler(BaseHTTPRequestHandler):
+    """Minimal absolute-form HTTP proxy used to exercise --proxy."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):  # noqa: A002 - stdlib signature
+        pass
+
+    def do_GET(self):  # noqa: N802 - stdlib signature
+        parts = urlsplit(self.path)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=5)
+        try:
+            conn.request("GET", target)
+            response = conn.getresponse()
+            body = response.read()
+        finally:
+            conn.close()
+        self.send_response(response.status)
+        self.send_header("Content-Type", response.headers.get("Content-Type", "text/html"))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class LabCase(unittest.TestCase):
@@ -116,6 +146,51 @@ class DetectionTests(LabCase):
             self.assertTrue(rows)
             self.assertEqual(rows[0]["parameter"], "id")
 
+    def test_markdown_and_sarif_reports(self):
+        result = self.scan("/product?id=1", "E")
+        with tempfile.TemporaryDirectory() as directory:
+            md_path = write_markdown(result, Path(directory) / "out.md")
+            sarif_path = write_sarif(result, Path(directory) / "out.sarif")
+            markdown = md_path.read_text(encoding="utf-8")
+            self.assertIn("# STYX-VEIN scan report", markdown)
+            self.assertIn(self.base + "/product?id=1", markdown)
+            self.assertIn("| id |", markdown)
+
+            sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["version"], "2.1.0")
+            run = sarif["runs"][0]
+            self.assertEqual(run["tool"]["driver"]["name"], "STYX-VEIN")
+            self.assertEqual(run["results"][0]["ruleId"], "VEIN-ERROR")
+            self.assertEqual(run["results"][0]["level"], "error")
+            self.assertEqual(
+                run["results"][0]["properties"]["parameter"], "id"
+            )
+
+
+class ProxyTests(LabCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.proxy_server = ThreadingHTTPServer(("127.0.0.1", 0), _ProxyHandler)
+        cls.proxy_server.daemon_threads = True
+        cls.proxy_thread = threading.Thread(
+            target=cls.proxy_server.serve_forever, daemon=True
+        )
+        cls.proxy_thread.start()
+        cls.proxy_url = f"http://127.0.0.1:{cls.proxy_server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proxy_server.shutdown()
+        cls.proxy_server.server_close()
+        cls.proxy_thread.join(timeout=2)
+        super().tearDownClass()
+
+    def test_scan_through_http_proxy(self):
+        result = self.scan("/product?id=1", "E", proxy=self.proxy_url)
+        self.assertTrue(result.findings)
+        self.assertEqual(result.findings[0].technique, "error")
+
 
 class ScopeAndTargetTests(unittest.TestCase):
     def test_loopback_scope_is_allowed(self):
@@ -202,6 +277,20 @@ class UiAndCliTests(unittest.TestCase):
             ["-u", "http://127.0.0.1:8799/?id=1", "--header", "bad", "--quiet", "--no-color"]
         )
         self.assertEqual(code, 2)
+
+    def test_cli_rejects_non_http_proxy(self):
+        with self.assertRaises(SystemExit) as caught:
+            main(
+                [
+                    "-u",
+                    "http://127.0.0.1:8799/?id=1",
+                    "--proxy",
+                    "socks5://127.0.0.1:9050",
+                    "--quiet",
+                    "--no-color",
+                ]
+            )
+        self.assertEqual(caught.exception.code, 2)
 
     def test_turbo_is_loopback_only(self):
         code = main(
